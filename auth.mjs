@@ -1,6 +1,7 @@
 import {createHash, timingSafeEqual, createPublicKey, verify} from 'node:crypto';
 
 const hash = s => createHash('sha256').update(s).digest();
+const profile = (mode, issuer, subject, name) => ({id:hash(JSON.stringify([mode,issuer,subject])).toString('hex'),name,mode});
 const decode = s => JSON.parse(Buffer.from(s, 'base64url').toString('utf8'));
 
 export function createAuth(env = process.env, fetchKeys = globalThis.fetch) {
@@ -9,20 +10,22 @@ export function createAuth(env = process.env, fetchKeys = globalThis.fetch) {
   if (mode === 'none') {
     if (!['127.0.0.1', '::1'].includes(env.HOST || '127.0.0.1')) throw Error('AUTH_MODE=none requires a loopback HOST');
     console.warn('WARNING: AUTH_MODE=none trusts the upstream proxy completely.');
-    return {mode, authorized: async () => true};
+    return {mode, check:async()=>({ok:true,reason:'anonymous'}), authorized: async () => true};
   }
   if (mode === 'basic') {
     const users = JSON.parse(env.USERS_JSON || '{}');
     if (!users || typeof users !== 'object' || Array.isArray(users) || !Object.keys(users).length || Object.entries(users).some(([u,p]) => !u || u.includes(':') || typeof p !== 'string' || p.length < 12 || p === 'REPLACE_WITH_A_LONG_RANDOM_PASSWORD')) throw Error('Set USERS_JSON to at least one username and a unique password of 12+ characters.');
-    return {mode, authorized: async req => {
+    async function check(req) {
+      const denied={ok:false,reason:'invalid_credentials'};
       const a = req.headers.authorization || '';
-      if (!a.startsWith('Basic ')) return false;
+      if (!a.startsWith('Basic ')) return denied;
       const s = Buffer.from(a.slice(6), 'base64').toString();
       const i = s.indexOf(':');
-      if (i < 0) return false;
+      if (i < 0) return denied;
       const u = s.slice(0,i), p = s.slice(i+1);
-      return Object.hasOwn(users,u) && timingSafeEqual(hash(p),hash(users[u]));
-    }};
+      return Object.hasOwn(users,u) && timingSafeEqual(hash(p),hash(users[u])) ? {ok:true,reason:'verified',profile:profile(mode,'local',u,u)} : denied;
+    }
+    return {mode,check,authorized:async req=>(await check(req)).ok};
   }
   const team = (env.CF_ACCESS_TEAM_DOMAIN || '').trim().replace(/^https:\/\//, '').replace(/\/$/, '').toLowerCase();
   const aud = (env.CF_ACCESS_AUD || '').trim();
@@ -90,7 +93,14 @@ export function createAuth(env = process.env, fetchKeys = globalThis.fetch) {
     try {
       if (!verify('RSA-SHA256', Buffer.from(`${h}.${p}`), keys.get(header.kid), Buffer.from(s,'base64url'))) return fail('invalid_signature');
     } catch { return fail('invalid_signature'); }
-    return {ok:true,reason:'verified',source};
+    const result={ok:true,reason:'verified',source};
+    // Cloudflare's signed subject is stable across browser sessions. Never use an
+    // unverified email header or assign a profile to a service token without a subject.
+    if (typeof claims.sub === 'string' && claims.sub.trim() && claims.sub.length <= 512) {
+      const name=typeof claims.email==='string' && claims.email.length<=320 && claims.email.trim()?claims.email:'Cloudflare viewer';
+      result.profile=profile(mode,issuer,claims.sub,name);
+    }
+    return result;
   }
   return {mode, check, authorized: async req => (await check(req)).ok, cookieFallback:allowCookie};
 }

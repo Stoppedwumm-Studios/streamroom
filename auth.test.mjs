@@ -59,3 +59,36 @@ test('debug endpoint is opt-in and returns only redacted validation details befo
  assert.equal(valid.authenticated,true);assert.equal(valid.reason,'verified');
  const missing=await (await fetch(base+'/_debug/headers')).json();assert.equal(missing.reason,'missing_access_token');
 });
+
+test('progress follows verified Cloudflare subject across devices and isolates viewers',async t=>{
+ const base=await start(t,'cloudflare');
+ const alice=()=>({'Cf-Access-Jwt-Assertion':jwt({sub:'alice-id',email:'alice@example.com'})});
+ const aliceSecond=()=>({'Cf-Access-Jwt-Assertion':jwt({sub:'alice-id',email:'new-alice@example.com'})});
+ const bob=()=>({'Cf-Access-Jwt-Assertion':jwt({sub:'bob-id',email:'bob@example.com'}),'Cf-Access-Authenticated-User-Email':'alice@example.com'});
+ const profile=async headers=>{const r=await fetch(base+'/api/progress',{headers});assert.equal(r.status,200);return r.json();};
+ const put=(headers,body,extra={})=>fetch(base+'/api/progress',{method:'PUT',headers:{...headers,'Content-Type':'application/json','X-Streamroom':'1',...extra},body:JSON.stringify(body)});
+ assert.equal((await fetch(base+'/api/progress')).status,401);
+ const a=await profile(alice()),b=await profile(bob());
+ assert.notEqual(a.profile.id,b.profile.id);
+ assert.equal(a.profile.name,'alice@example.com');assert.equal(b.profile.name,'bob@example.com');
+ assert.equal(a.profile.id,(await profile(aliceSecond())).profile.id);
+ assert.deepEqual(a.history,{});
+ let lib;for(let i=0;i<50;i++){lib=await (await fetch(base+'/api/library',{headers:alice()})).json();if(lib.movies.length)break;await new Promise(r=>setTimeout(r,20));}
+ const movieId=lib.movies[0].id;
+ const progress={profileId:a.profile.id,movieId,time:240,duration:600};
+ assert.equal((await put({},progress)).status,401);
+ assert.equal((await put(bob(),progress)).status,409);
+ assert.equal((await put(alice(),progress,{'X-Streamroom':'0'})).status,403);
+ assert.equal((await put(alice(),{...progress,time:700})).status,400);
+ assert.equal((await put(alice(),{...progress,movieId:'missing'})).status,404);
+ assert.equal((await put(alice(),progress)).status,200);
+ assert.equal((await profile(aliceSecond())).history[movieId].time,240);
+ assert.deepEqual((await profile(bob())).history,{});
+ assert.equal((await put(bob(),{...progress,profileId:b.profile.id,time:70})).status,200);
+ assert.equal((await profile(bob())).history[movieId].time,70);
+ assert.equal((await profile(alice())).history[movieId].time,240);
+ const noSubject={'Cf-Access-Jwt-Assertion':jwt({sub:'',email:'alice@example.com'})};
+ assert.equal((await profile(noSubject)).profile,null);assert.equal((await put(noSubject,progress)).status,403);
+ assert.equal((await put(aliceSecond(),{...progress,time:600})).status,200);
+ assert.equal((await profile(alice())).history[movieId].time,600);
+});

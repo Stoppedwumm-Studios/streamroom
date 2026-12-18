@@ -1,6 +1,6 @@
 # Streamroom
 
-Private, direct-play MP4 library for a small Linux VM. Node.js 22+; no npm dependencies, database server, or transcoding. TMDB supplies metadata only; video files are your own authorized media. The browser loads artwork directly from TMDB's CDN. Playback progress is local to the browser (not synchronized between devices or isolated between users sharing a browser profile).
+Private, direct-play MP4 library for a small Linux VM. Node.js 22+; no npm dependencies, database server, or transcoding. TMDB supplies metadata only; video files are your own authorized media. The browser loads artwork directly from TMDB's CDN. Playback progress is saved per verified viewer on the server and synchronized between devices. Anonymous sessions use browser-local progress.
 
 ## Install
 
@@ -62,6 +62,14 @@ No in-app signup, password reset or multi-device session management is included.
 
 Stop the existing service and replace its application files with this release (including `auth.mjs`), preserving `.env`, `data/` and `/srv/videos`. Add the Cloudflare variables above to your existing `.env`. Restart with `sudo systemctl restart streamroom` or `npm start` for a manual installation. The old `USERS_JSON` can be removed when using Cloudflare mode.
 
+## Viewer profiles and playback synchronization
+
+No extra account or database configuration is required. In Cloudflare mode Streamroom derives an opaque profile ID from the signature-verified JWT issuer and subject (`sub`) and shows the signed email in the header when present. Basic Auth uses the verified username. A service token with no subject, or `AUTH_MODE=none`, has no server-side profile and uses local browser progress.
+
+Progress is saved on the system disk under `DATA_DIR/progress/` (one private JSON file per viewer). The authenticated API always selects storage using the verified identity, never an identity provided by the caller. The player saves periodically (about every 10 seconds), on seeking, pausing and closing. The library refreshes between sessions and checks progress immediately before playback. The last server-accepted write wins if two devices play the same title simultaneously. Browser termination or network failure can lose the last few seconds. Include the progress directory in your backups.
+
+The older browser-local progress is **not automatically migrated** to a Cloudflare or Basic Auth profile, to avoid associating one user's history with another account. Movies are identified by their relative file paths, so renaming or moving a file changes its progress ID.
+
 ## Library
 
 Name files `Interstellar (2014).mp4`, `Arrival (2016).mp4`, or explicitly set the movie ID using `Interstellar (2014) [tmdb-157336].mp4`. The scanner recurses through subfolders and refreshes every minute; the interface also has a rescan button. Ambiguous title matches are left unmatched instead of guessing. Metadata is cached on the system disk for seven days (unmatched titles retry after one day). Upload large files under a temporary extension, then rename to `.mp4` when finished. Film library only; no TV episode parsing yet.
@@ -84,7 +92,7 @@ sudo journalctl -u streamroom -f
 
 ## Test
 
-`npm test` runs HTTP integration checks with a mocked TMDB API and dummy MP4 bytes. It tests all authentication modes, signed Access token validation with locally generated RSA keys, scanning, metadata, range responses and cache persistence; it does not validate actual video decoding or live TMDB credentials or an actual Cloudflare Access deployment.
+`npm test` runs HTTP integration checks with a mocked TMDB API and dummy MP4 bytes. It tests per-viewer playback progress, persistence, simultaneous updates, authentication isolation, all authentication modes, signed Access token validation with locally generated RSA keys, scanning, metadata, range responses and cache persistence; it does not validate actual video decoding or live TMDB credentials or an actual Cloudflare Access deployment.
 
 ## TMDB attribution
 
