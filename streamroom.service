@@ -1,0 +1,21 @@
+[Unit]
+Description=Streamroom MP4 streaming service
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/srv/videos
+
+[Service]
+User=streamroom
+Group=streamroom
+WorkingDirectory=/opt/streamroom
+ExecStart=/usr/bin/node --env-file-if-exists=.env server.mjs
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/streamroom/data
+
+[Install]
+WantedBy=multi-user.target
